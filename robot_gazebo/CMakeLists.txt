@@ -21,17 +21,6 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
 endif()
 
-# Native C++ nodes: rclpy cannot deserialize Gazebo Range messages that carry
-# FLT_MAX (Python bindings reject it). C++ accepts them and we rewrite to +Inf.
-add_executable(ultrasonic_guard src/ultrasonic_guard.cpp)
-ament_target_dependencies(ultrasonic_guard rclcpp geometry_msgs sensor_msgs)
-
-add_executable(ultrasonic_range_fixer src/ultrasonic_range_fixer.cpp)
-ament_target_dependencies(ultrasonic_range_fixer rclcpp sensor_msgs)
-
-install(TARGETS ultrasonic_guard ultrasonic_range_fixer
-  DESTINATION lib/${PROJECT_NAME})
-
 install(DIRECTORY launch worlds config models
   DESTINATION share/${PROJECT_NAME})
 

@@ -9,11 +9,39 @@ from launch.substitutions import Command, LaunchConfiguration
 
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, TimerAction, SetEnvironmentVariable
 
 
 def generate_launch_description():
 
     use_camera = LaunchConfiguration("use_camera")
+    world = LaunchConfiguration("world")
+
+    pkg_description = get_package_share_directory("robot_description")
+    pkg_gazebo = get_package_share_directory("robot_gazebo")
+    pkg_gazebo_ros = get_package_share_directory("gazebo_ros")
+    pkg_slam = get_package_share_directory("robot_slam")
+
+        # Make the package's models visible to Gazebo and stop it hanging on the online model database.
+    models_path = os.path.join(pkg_gazebo, "models")
+    existing_model_path = os.environ.get("GAZEBO_MODEL_PATH", "")
+    set_model_path = SetEnvironmentVariable(
+        "GAZEBO_MODEL_PATH",
+        models_path + (":" + existing_model_path if existing_model_path else ""),
+    )
+    disable_model_db = SetEnvironmentVariable("GAZEBO_MODEL_DATABASE_URI", "")
+
+    default_world = os.path.join(
+        pkg_gazebo,
+        "worlds",
+        "hospital.world"
+    )
+
+    declare_world = DeclareLaunchArgument(
+        "world",
+        default_value=default_world,
+        description="Full path to the Gazebo world file to load.",
+    )
 
     declare_use_camera = DeclareLaunchArgument(
         "use_camera",
@@ -21,17 +49,6 @@ def generate_launch_description():
         description="Spawn robot with the depth camera included. "
                      "Leave false for Cartographer/SLAM Toolbox runs; "
                      "set true only when this robot will be used with RTAB-Map.",
-    )
-
-    pkg_description = get_package_share_directory("robot_description")
-    pkg_gazebo = get_package_share_directory("robot_gazebo")
-    pkg_gazebo_ros = get_package_share_directory("gazebo_ros")
-    pkg_slam = get_package_share_directory("robot_slam")
-
-    world_file = os.path.join(
-        pkg_gazebo,
-        "worlds",
-        "hospital.world"
     )
 
     xacro_file = os.path.join(
@@ -72,7 +89,7 @@ def generate_launch_description():
             )
         ),
         launch_arguments={
-            "world": world_file,
+            "world": world,
             "verbose": "true",
         }.items(),
     )
@@ -150,7 +167,10 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        declare_world,
         declare_use_camera,
+        set_model_path,
+        disable_model_db,
         gazebo,
         robot_state_publisher,
         delayed_spawn,

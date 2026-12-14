@@ -1,118 +1,117 @@
 #!/bin/bash
+# Mapping launcher for the single robot URDF.
+# Usage: ./mapping.sh [world_name | number | path]
+#   ./mapping.sh                (interactive: pick world, then SLAM method)
+#   ./mapping.sh warehouse      (keyword)
+#   ./mapping.sh 2              (world number from the list)
+#   ./mapping.sh /abs/path/custom.world
 
-echo "Cleaning up previous ROS2/Gazebo processes..."
-
-# Single source of truth for cleanup — see kill.sh. Keeping only one list
-# avoids this script and kill.sh drifting out of sync (which is how
-# robot_state_publisher/scan_filter_node ended up missing from here before).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-"$SCRIPT_DIR/kill.sh"
+source "$SCRIPT_DIR/launch_common.sh"
 
-sleep 2
+usage() {
+    echo "Usage: $0 [world_name_or_number_or_path]"
+    echo "Examples:"
+    echo "  $0"
+    echo "  $0 hospital"
+    echo "  $0 warehouse"
+    echo "  $0 2"
+    echo "  $0 /absolute/path/to/custom.world"
+}
 
-source /opt/ros/humble/setup.bash
-source ~/robot_ws/install/setup.bash
-
-# ./mapping.sh [robot_ws|forklift]
-# No argument opens the same numbered menu as the SLAM choice below.
-case "${1:-}" in
-    robot_ws|1) ROBOT=robot_ws ;;
-    forklift|fork|2) ROBOT=forklift ;;
-    "")
-        echo "Select robot:"
-        echo "1) Robot"
-        echo "2) Forklift"
-        echo
-        read -p "Enter your choice [1-2]: " robot_choice
-        case $robot_choice in
-            1) ROBOT=robot_ws ;;
-            2) ROBOT=forklift ;;
-            *) echo "Invalid choice!"; exit 1 ;;
-        esac
-        ;;
-    -h|--help)
-        echo "Usage: $0 [robot_ws|forklift]"
-        exit 0
-        ;;
-    *)
-        echo "Unknown robot: $1"
-        echo "Usage: $0 [robot_ws|forklift]"
-        exit 1
-        ;;
-esac
-
-if [ "$ROBOT" = "forklift" ]; then
-    GAZEBO_LAUNCH="ros2 launch robot_gazebo fork_gazebo.launch.py"
-    # Frames, robot model, /scan and /map. The SLAM launches skip their own RViz.
-    RVIZ_ARG="use_rviz:=false"
-    RVIZ_CONFIG="$(ros2 pkg prefix robot_slam)/share/robot_slam/rviz/fork_mapping.rviz"
-else
-    GAZEBO_LAUNCH="ros2 launch robot_gazebo gazebo.launch.py"
-    RVIZ_ARG="use_rviz:=true"
-    RVIZ_CONFIG=""
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    usage
+    exit 0
+fi
+if [[ "$#" -gt 1 ]]; then
+    echo "Error: too many arguments."
+    usage
+    exit 1
 fi
 
-BASE_LOG_DIR=~/robot_ws/src/robot/logs
-mkdir -p "$BASE_LOG_DIR"
+# Source ROS 2 and the workspace before resolving installed package paths.
+source /opt/ros/humble/setup.bash
+source "$HOME/robot_ws/install/setup.bash"
 
-i=1
-while [ -d "$BASE_LOG_DIR/log$i" ]; do
-    i=$((i+1))
-done
-RUN_DIR="$BASE_LOG_DIR/log$i"
-mkdir -p "$RUN_DIR"
+load_worlds || exit 1
 
-echo "========================================="
-echo "      Mapping Launcher ($ROBOT)"
-echo "========================================="
+WORLD_ARG="${1:-}"
+if [[ -z "$WORLD_ARG" ]]; then
+    prompt_world || exit 1
+fi
+
+if ! WORLD_FILE="$(resolve_world "$WORLD_ARG")"; then
+    echo "World not found: $WORLD_ARG"
+    echo "Looked in: $WORLD_DIR (or the path supplied)"
+    echo
+    echo "Available Gazebo worlds:"
+    print_worlds
+    exit 1
+fi
+
+# Choose the SLAM method before stopping any running processes.
 echo
 echo "Select mapping method:"
 echo "1) SLAM Toolbox"
 echo "2) Cartographer"
-echo
+read -r -p "Enter your choice [1-2]: " choice
 
-read -p "Enter your choice [1-2]: " choice
+case "$choice" in
+    1)
+        SLAM_LAUNCH=(ros2 launch robot_slam slam.launch.py use_rviz:=true)
+        SLAM_LOG_NAME="slam.log"
+        SLAM_NAME="SLAM Toolbox"
+        ;;
+    2)
+        SLAM_LAUNCH=(ros2 launch robot_slam cartographer.launch.py use_rviz:=true)
+        SLAM_LOG_NAME="cartographer.log"
+        SLAM_NAME="Cartographer"
+        ;;
+    *)
+        echo "Invalid choice. Select 1 or 2."
+        exit 1
+        ;;
+esac
 
-echo "Starting Gazebo ($ROBOT)..."
+# Cleanup previous ROS 2 / Gazebo processes only after validating selections.
+echo "Cleaning up previous ROS2/Gazebo processes..."
+"$SCRIPT_DIR/kill.sh"
+sleep 2
 
-$GAZEBO_LAUNCH > "$RUN_DIR/gazebo.log" 2>&1 &
+BASE_LOG_DIR="$HOME/robot_ws/src/robot/logs"
+mkdir -p "$BASE_LOG_DIR"
+run_index=1
+while [[ -d "$BASE_LOG_DIR/log$run_index" ]]; do
+    run_index=$((run_index + 1))
+done
+RUN_DIR="$BASE_LOG_DIR/log$run_index"
+mkdir -p "$RUN_DIR"
+
+echo "Starting Gazebo with robot URDF and world: $WORLD_FILE"
+ros2 launch robot_gazebo gazebo.launch.py "world:=$WORLD_FILE" use_camera:=false \
+    > "$RUN_DIR/gazebo.log" 2>&1 &
 GAZEBO_PID=$!
 
 sleep 10
 
-case $choice in
-    1)
-        echo "Starting SLAM Toolbox..."
-        ros2 launch robot_slam slam.launch.py $RVIZ_ARG > "$RUN_DIR/slam.log" 2>&1 &
-        ;;
-    2)
-        echo "Starting Cartographer..."
-        ros2 launch robot_slam cartographer.launch.py $RVIZ_ARG > "$RUN_DIR/cartographer.log" 2>&1 &
-        ;;
-    *)
-        echo "Invalid choice!"
-        exit 1
-        ;;
-esac
+echo "Starting $SLAM_NAME..."
+"${SLAM_LAUNCH[@]}" > "$RUN_DIR/$SLAM_LOG_NAME" 2>&1 &
+SLAM_PID=$!
 
 sleep 5
 
 echo
 echo "========================================="
 echo "Mapping started successfully!"
+echo "World: $WORLD_FILE"
 echo "Gazebo PID: $GAZEBO_PID"
+echo "$SLAM_NAME PID: $SLAM_PID"
 echo "Logs saved in: $RUN_DIR"
 echo "========================================="
 
-if [ -n "$RVIZ_CONFIG" ]; then
-    echo "Starting RViz (frames + map)..."
-    ros2 run rviz2 rviz2 -d "$RVIZ_CONFIG" --ros-args -p use_sim_time:=true > "$RUN_DIR/rviz.log" 2>&1 &
-fi
-
 echo "Starting Teleop in a separate terminal..."
-
-gnome-terminal -- bash -c "
+gnome-terminal -- bash -c '
 source /opt/ros/humble/setup.bash
-source ~/robot_ws/install/setup.bash
+source "$HOME/robot_ws/install/setup.bash"
 ros2 run teleop_twist_keyboard teleop_twist_keyboard
-exec bash"
+exec bash'
